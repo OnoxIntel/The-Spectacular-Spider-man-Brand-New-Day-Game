@@ -1,7 +1,15 @@
 import pygame
 import os
 import time
-from ffpyplayer.player import MediaPlayer
+from webcompat import IS_WEB, resolve_audio
+
+if not IS_WEB:
+    try:
+        from ffpyplayer.player import MediaPlayer
+    except Exception:
+        MediaPlayer = None
+else:
+    MediaPlayer = None
 
 ORIG_W, ORIG_H = 1920, 1080
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -11,21 +19,64 @@ _player = None
 _last_frame = None
 _loop = False
 _eof = False
+_video_dom = None
 
 
 def open_video(path, loop=True):
-    global _player, _last_frame, _loop, _eof
+    global _player, _last_frame, _loop, _eof, _video_dom
     close_video()
-    _player = MediaPlayer(path)
     _loop = loop
     _eof = False
     _last_frame = None
-    for _ in range(15):
-        frame, val = _player.get_frame()
-        if frame:
-            _last_frame = _make_surface(frame)
-            break
-        time.sleep(0.015)
+    if not IS_WEB:
+        if MediaPlayer is None:
+            return
+        try:
+            _player = MediaPlayer(path)
+            for _ in range(15):
+                frame, val = _player.get_frame()
+                if frame:
+                    _last_frame = _make_surface(frame)
+                    break
+                time.sleep(0.015)
+        except Exception:
+            _player = None
+        return
+    try:
+        import platform
+        window = getattr(platform, "window", None)
+        if window is None:
+            return
+        vid = window.document.createElement("video")
+        vid.src = path.replace("\\", "/")
+        vid.setAttribute("preload", "auto")
+        vid.setAttribute("muted", "muted")
+        vid.setAttribute("playsinline", "true")
+        vid.style.position = "absolute"
+        vid.style.left = "0px"
+        vid.style.top = "0px"
+        vid.style.width = "0px"
+        vid.style.height = "0px"
+        vid.style.opacity = "0"
+        vid.style.pointerEvents = "none"
+        if _loop:
+            vid.loop = True
+        vid.autoplay = True
+        window.document.body.appendChild(vid)
+        def on_ended(evt):
+            global _eof
+            _eof = True
+        try:
+            vid.addEventListener("ended", on_ended)
+        except Exception:
+            pass
+        try:
+            vid.play()
+        except Exception:
+            pass
+        _video_dom = vid
+    except Exception:
+        _video_dom = None
 
 
 def _make_surface(frame):
@@ -37,6 +88,8 @@ def _make_surface(frame):
 
 def get_frame(w, h):
     global _last_frame, _eof
+    if IS_WEB:
+        return None
     if _player is None:
         return None
     if _eof and not _loop:
@@ -60,14 +113,40 @@ def get_frame(w, h):
 
 
 def is_eof():
+    global _eof
+    if IS_WEB and _video_dom is not None:
+        try:
+            if getattr(_video_dom, "ended", False):
+                _eof = True
+        except Exception:
+            pass
     return _eof
 
 
 def close_video():
-    global _player, _last_frame, _eof
-    if _player:
-        _player.close_player()
-        _player = None
+    global _player, _last_frame, _eof, _video_dom
+    if not IS_WEB:
+        if _player:
+            _player.close_player()
+            _player = None
+    else:
+        if _video_dom is not None:
+            try:
+                vid = _video_dom
+                try:
+                    vid.pause()
+                except Exception:
+                    pass
+                try:
+                    vid.src = ""
+                except Exception:
+                    pass
+                par = vid.parentNode
+                if par is not None:
+                    par.removeChild(vid)
+            except Exception:
+                pass
+        _video_dom = None
     _last_frame = None
     _eof = False
 
